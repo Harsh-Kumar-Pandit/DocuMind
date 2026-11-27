@@ -8,6 +8,7 @@ export default function MessageList({
   sending,
   ready,
   documentName,
+  onShowEvidence,
 }) {
   const bottomRef = useRef(null)
 
@@ -61,7 +62,11 @@ export default function MessageList({
     <div className="message-list-container">
       <div className="message-list-inner">
         {messages?.map((message) => (
-          <ChatMessage key={message.id} message={message} />
+          <ChatMessage
+            key={message.id}
+            message={message}
+            onShowEvidence={onShowEvidence}
+          />
         ))}
 
         {sending && (

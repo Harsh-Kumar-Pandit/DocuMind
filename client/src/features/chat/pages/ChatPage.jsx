@@ -12,7 +12,14 @@ export default function ChatPage() {
   const chat = useChatContext();
   const { setMobileMenuOpen } = useOutletContext() || {};
   const [contextOpen, setContextOpen] = useState(false);
-  const [viewerOpen, setViewerOpen] = useState(false);
+  const [viewerState, setViewerState] = useState({
+    isOpen: false,
+    initialPage: 1,
+    highlightQuote: "",
+    highlightSnippet: "",
+    sources: [],
+    documentOverride: null,
+  });
   const [draft, setDraft] = useState("");
   const textareaRef = useRef(null);
 
@@ -40,8 +47,67 @@ export default function ChatPage() {
 
   const handleOpenViewer = () => {
     if (chat?.selectedDocument) {
-      setViewerOpen(true);
+      setViewerState({
+        isOpen: true,
+        initialPage: 1,
+        highlightQuote: "",
+        highlightSnippet: "",
+        sources: [],
+        documentOverride: null,
+      });
     }
+  };
+
+  const handleShowEvidence = (sourcesInput) => {
+    const list = Array.isArray(sourcesInput)
+      ? sourcesInput
+      : sourcesInput
+        ? [sourcesInput]
+        : [];
+    const primarySource = list[0];
+    if (!primarySource && !chat?.selectedDocument) return;
+
+    const fallbackDoc = chat?.selectedDocument;
+    const targetDocId = primarySource?.documentId || fallbackDoc?.id;
+    if (!targetDocId) return;
+
+    const rawPage = Number(
+      primarySource?.pageNumber || primarySource?.page || 1,
+    );
+    const pageNumber = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const quote =
+      typeof primarySource?.quote === "string" ? primarySource.quote : "";
+    const snippet =
+      typeof (primarySource?.snippet || primarySource?.content) === "string"
+        ? primarySource.snippet || primarySource.content
+        : "";
+
+    const targetDocument =
+      fallbackDoc && fallbackDoc.id === targetDocId
+        ? fallbackDoc
+        : {
+            id: targetDocId,
+            originalName:
+              primarySource?.documentTitle ||
+              fallbackDoc?.originalName ||
+              "Document.pdf",
+          };
+
+    setViewerState({
+      isOpen: true,
+      initialPage: pageNumber,
+      highlightQuote: quote,
+      highlightSnippet: snippet,
+      sources: list,
+      documentOverride: targetDocument,
+    });
+  };
+
+  const handleCloseViewer = () => {
+    setViewerState((prev) => ({
+      ...prev,
+      isOpen: false,
+    }));
   };
 
   return (
@@ -102,6 +168,7 @@ export default function ChatPage() {
           sending={chat?.sending}
           ready={chat?.ready}
           documentName={chat?.selectedDocument?.originalName}
+          onShowEvidence={handleShowEvidence}
         />
 
         {/* Anchored composer at bottom */}
@@ -132,9 +199,13 @@ export default function ChatPage() {
 
       {/* In-app PDF Viewer Modal */}
       <PdfViewerModal
-        isOpen={viewerOpen}
-        onClose={() => setViewerOpen(false)}
-        document={chat?.selectedDocument}
+        isOpen={viewerState.isOpen}
+        onClose={handleCloseViewer}
+        document={viewerState.documentOverride || chat?.selectedDocument}
+        initialPage={viewerState.initialPage}
+        highlightQuote={viewerState.highlightQuote}
+        highlightSnippet={viewerState.highlightSnippet}
+        sources={viewerState.sources}
       />
     </div>
   );

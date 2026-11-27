@@ -1,8 +1,8 @@
-import { Bot, Sparkles, User } from 'lucide-react'
+import { Bot, FileSearch, Sparkles, User } from 'lucide-react'
 import SourceCitation from './SourceCitation'
 import MarkdownRenderer from '../../../components/ui/MarkdownRenderer'
 
-export default function ChatMessage({ message }) {
+export default function ChatMessage({ message, onShowEvidence }) {
   const isAssistant = message.role === 'ASSISTANT'
   const sources = Array.isArray(message.sources) ? message.sources : []
 
@@ -33,20 +33,35 @@ export default function ChatMessage({ message }) {
         </div>
 
         {isAssistant && sources.length > 0 && (
-          <div className="source-citations-container">
-            <div className="source-citations-title">
-              Sources from your document ({sources.length})
+          <>
+            {onShowEvidence && (
+              <div className="message-evidence-footer">
+                <button
+                  type="button"
+                  className="message-show-evidence-btn"
+                  onClick={() => onShowEvidence(sources)}
+                >
+                  <FileSearch size={14} />
+                  <span>Show Evidence</span>
+                </button>
+              </div>
+            )}
+
+            <div className="source-citations-container">
+              <div className="source-citations-title">
+                Sources from your document ({sources.length})
+              </div>
+              <div className="source-citations-grid">
+                {sources.map((source, index) => (
+                  <SourceCitation
+                    key={`${source.chunkIndex ?? index}-${source.pageNumber ?? 'na'}-${index}`}
+                    source={source}
+                    index={index}
+                  />
+                ))}
+              </div>
             </div>
-            <div className="source-citations-grid">
-              {sources.map((source, index) => (
-                <SourceCitation
-                  key={`${source.chunkIndex ?? index}-${source.pageNumber ?? 'na'}-${index}`}
-                  source={source}
-                  index={index}
-                />
-              ))}
-            </div>
-          </div>
+          </>
         )}
       </div>
     </article>

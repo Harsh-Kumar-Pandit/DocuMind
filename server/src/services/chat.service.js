@@ -221,6 +221,65 @@ async function askOpenRouter(question, context) {
 }
 
 
+const QUOTE_STOP_WORDS = new Set([
+  "about", "after", "again", "against", "almost", "along", "also", "although",
+  "always", "among", "another", "around", "because", "before", "being",
+  "below", "between", "could", "doing", "during", "each", "either", "every",
+  "first", "found", "further", "having", "hence", "here", "however", "into",
+  "itself", "just", "later", "least", "likely", "many", "might", "more",
+  "most", "much", "must", "neither", "never", "often", "only", "other",
+  "others", "over", "perhaps", "quite", "rather", "really", "several",
+  "shall", "should", "since", "some", "someone", "something", "sometimes",
+  "still", "such", "than", "that", "their", "theirs", "them", "then",
+  "there", "therefore", "these", "they", "this", "those", "though",
+  "through", "thus", "under", "until", "upon", "using", "very", "were",
+  "what", "whatever", "when", "where", "which", "while", "will", "with",
+  "within", "without", "would", "your", "yours",
+]);
+
+function extractPrimaryQuote(content, answer = "", question = "") {
+  const text = String(content || "").replace(/\s+/g, " ").trim();
+  if (!text) return "";
+
+  const sentences = text
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 15);
+
+  if (sentences.length === 0) {
+    return text.slice(0, 240).trim();
+  }
+  if (sentences.length === 1) {
+    return sentences[0];
+  }
+
+  const targetTokens = new Set(
+    `${answer} ${question}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((w) => w.length >= 4 && !QUOTE_STOP_WORDS.has(w))
+  );
+
+  let bestSentence = sentences[0];
+  let bestScore = -1;
+
+  for (const sentence of sentences) {
+    const words = sentence.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    let score = 0;
+    for (const word of words) {
+      if (targetTokens.has(word)) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestSentence = sentence;
+    }
+  }
+
+  return bestSentence;
+}
+
 export async function chatWithDocument(documentId, question, responseLength = "balanced") {
   if (!documentId || typeof documentId !== "string") {
     const err = new Error("Document ID is required.");
@@ -237,7 +296,15 @@ export async function chatWithDocument(documentId, question, responseLength = "b
   const cleanQuestion = question.trim();
 
   // 1. Retrieve relevant chunks from Neon (with fallback if embeddings are missing).
-  let results = await searchDocument(documentId, cleanQuestion, 3);
+  const [docRecord, initialResults] = await Promise.all([
+    prisma.document.findUnique({
+      where: { id: documentId },
+      select: { originalName: true },
+    }),
+    searchDocument(documentId, cleanQuestion, 3),
+  ]);
+  const documentTitle = docRecord?.originalName || "Document";
+  let results = initialResults;
 
   if (results.length === 0) {
     const fallbackChunks = await prisma.documentChunk.findMany({
@@ -317,14 +384,20 @@ export async function chatWithDocument(documentId, question, responseLength = "b
     sources: results.map((chunk) => {
       const numericSimilarity =
         chunk.similarity == null ? null : Number(chunk.similarity);
+      const snippet = String(chunk.content || "");
       return {
-        pageNumber: chunk.pageNumber != null ? Number(chunk.pageNumber) : null,
+        chunkId: chunk.id ? String(chunk.id) : null,
+        documentId,
+        documentTitle,
+        pageNumber: chunk.pageNumber != null ? Number(chunk.pageNumber) : 1,
         chunkIndex: chunk.chunkIndex != null ? Number(chunk.chunkIndex) : 0,
         similarity:
           numericSimilarity !== null && Number.isFinite(numericSimilarity)
             ? numericSimilarity
             : null,
-        content: String(chunk.content || ""),
+        snippet,
+        content: snippet,
+        quote: extractPrimaryQuote(snippet, aiResult.answer, cleanQuestion),
       };
     }),
     usage: aiResult.usage,

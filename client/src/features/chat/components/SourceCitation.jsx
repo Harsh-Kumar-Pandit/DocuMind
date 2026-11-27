@@ -2,6 +2,7 @@ import { BookOpen } from 'lucide-react'
 
 export default function SourceCitation({ source, index }) {
   const page = source?.pageNumber != null ? `Page ${source.pageNumber}` : 'Page N/A'
+  const excerpt = source?.snippet || source?.content || ''
   const similarity =
     typeof source?.similarity === 'number' && !isNaN(source.similarity)
       ? `${Math.round(source.similarity * 100)}% match`
@@ -19,8 +20,8 @@ export default function SourceCitation({ source, index }) {
           <span className="source-citation-score">{similarity}</span>
         )}
       </div>
-      {source?.content && (
-        <p className="source-citation-excerpt">{source.content}</p>
+      {excerpt && (
+        <p className="source-citation-excerpt">{excerpt}</p>
       )}
     </div>
   )
