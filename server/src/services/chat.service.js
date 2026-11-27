@@ -1,21 +1,19 @@
 
 import { GoogleGenAI } from "@google/genai";
+import prisma from "../config/db.js";
 import { searchDocument } from "./search.service.js";
 
-const gemini = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-});
-
-const GEMINI_MODEL =
-  process.env.GEMINI_CHAT_MODEL || "gemini-3.8-flash";
-
-const OPENROUTER_MODEL =
-  process.env.OPENROUTER_FALLBACK_MODEL || "openrouter/free";
-
-const GEMINI_TIMEOUT_MS = 3500;
+const DEFAULT_GEMINI_MODEL = "gemini-2.5-flash";
+const DEFAULT_OPENROUTER_MODEL = "openrouter/free";
+const DEFAULT_GEMINI_TIMEOUT_MS = 25_000;
 const GEMINI_COOLDOWN_MS = 60_000;
 
 let geminiUnavailableUntil = 0;
+
+function getGeminiTimeoutMs() {
+  const parsed = Number(process.env.GEMINI_TIMEOUT_MS);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_GEMINI_TIMEOUT_MS;
+}
 
 const SYSTEM_PROMPT = `
 You are DocuMind, a PDF question-answering assistant.
@@ -27,15 +25,31 @@ say that the answer could not be found in the retrieved passages.
 Do not invent facts.
 `;
 
-function isTemporaryGeminiError(error) {
-  const status = Number(error?.status ?? error?.code);
+function getGeminiClient() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) {
+    const err = new Error("GEMINI_API_KEY is missing from .env");
+    err.statusCode = 500;
+    throw err;
+  }
+  return new GoogleGenAI({ apiKey });
+}
+
+function getGeminiChatModel() {
+  return (process.env.GEMINI_CHAT_MODEL || DEFAULT_GEMINI_MODEL).trim();
+}
+
+function getOpenRouterModel() {
+  return (process.env.OPENROUTER_FALLBACK_MODEL || DEFAULT_OPENROUTER_MODEL).trim();
+}
+
+function isRateLimitOrQuotaError(error) {
+  const status = Number(error?.status ?? error?.statusCode ?? error?.code);
   const message = String(error?.message || error);
 
   return (
-    [408, 429, 500, 502, 503, 504].includes(status) ||
-    /UNAVAILABLE|high demand|overloaded|RESOURCE_EXHAUSTED/i.test(
-      message
-    )
+    status === 429 ||
+    /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(message)
   );
 }
 
@@ -44,7 +58,10 @@ function withTimeout(promise, ms) {
 
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
-      reject(new Error("Gemini request timed out."));
+      const err = new Error(`Gemini request timed out after ${ms}ms.`);
+      err.status = 504;
+      err.statusCode = 504;
+      reject(err);
     }, ms);
   });
 
@@ -54,22 +71,41 @@ function withTimeout(promise, ms) {
 }
 
 async function askGemini(question, context) {
-  const response = await gemini.models.generateContent({
-    model: GEMINI_MODEL,
-    contents: `Document passages:\n${context}\n\nQuestion:\n${question}`,
-    config: {
-      systemInstruction: SYSTEM_PROMPT,
-      temperature: 0.2,
-      maxOutputTokens: 400,
-    },
-  });
+  const gemini = getGeminiClient();
+  const model = getGeminiChatModel();
 
-  if (!response.text?.trim()) {
-    throw new Error("Gemini returned an empty answer.");
+  const response = await withTimeout(
+    gemini.models.generateContent({
+      model,
+      contents: `Document passages:\n${context}\n\nQuestion:\n${question}`,
+      config: {
+        systemInstruction: SYSTEM_PROMPT.trim(),
+        temperature: 0.2,
+        maxOutputTokens: 1200,
+      },
+    }),
+    getGeminiTimeoutMs()
+  );
+
+  const rawText =
+    typeof response?.text === "function" ? response.text() : response?.text;
+  const fallbackPartsText = response?.candidates?.[0]?.content?.parts
+    ?.map((part) => part?.text || "")
+    .join("");
+  const answer = String(rawText || fallbackPartsText || "").trim();
+
+  if (!answer) {
+    const finishReason = response?.candidates?.[0]?.finishReason || "UNKNOWN";
+    const err = new Error(
+      `Gemini returned an empty answer (finishReason: ${finishReason}).`
+    );
+    err.status = 502;
+    err.statusCode = 502;
+    throw err;
   }
 
   return {
-    answer: response.text.trim(),
+    answer,
     provider: "gemini",
     usage: response.usageMetadata
       ? {
@@ -82,47 +118,73 @@ async function askGemini(question, context) {
 }
 
 async function askOpenRouter(question, context) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const apiKey = process.env.OPENROUTER_API_KEY?.trim();
+  const model = getOpenRouterModel();
 
   if (!apiKey) {
-    throw new Error("OPENROUTER_API_KEY is missing from .env");
+    const err = new Error("OPENROUTER_API_KEY is missing from .env");
+    err.statusCode = 500;
+    throw err;
   }
 
-  const response = await fetch(
-    "https://openrouter.ai/api/v1/chat/completions",
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "X-OpenRouter-Title": "DocuMind",
-      },
-      body: JSON.stringify({
-        model: OPENROUTER_MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          {
-            role: "user",
-            content: `Document passages:\n${context}\n\nQuestion:\n${question}`,
-          },
-        ],
-        temperature: 0.2,
-        // Some free OpenRouter models spend part of the budget on hidden
-        // reasoning, so 500 can leave no room for visible answer content.
-        max_tokens: 1200,
-      }),
-      signal: AbortSignal.timeout(45_000),
-    }
-  );
+  let response;
+  try {
+    response = await fetch(
+      "https://openrouter.ai/api/v1/chat/completions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+          "X-OpenRouter-Title": "DocuMind",
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: SYSTEM_PROMPT.trim() },
+            {
+              role: "user",
+              content: `Document passages:\n${context}\n\nQuestion:\n${question}`,
+            },
+          ],
+          temperature: 0.2,
+          // Some free OpenRouter models spend part of the budget on hidden
+          // reasoning, so 500 can leave no room for visible answer content.
+          max_tokens: 1200,
+        }),
+        signal: AbortSignal.timeout(45_000),
+      }
+    );
+  } catch (networkError) {
+    const err = new Error(
+      networkError?.name === "TimeoutError"
+        ? "AI provider request timed out. Please try again."
+        : `AI provider connection failed: ${networkError?.message || "Network error"}`
+    );
+    err.upstreamStatus = networkError?.name === "TimeoutError" ? 504 : 502;
+    err.statusCode = err.upstreamStatus;
+    err.cause = networkError;
+    throw err;
+  }
 
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    throw new Error(
-      `OpenRouter error (${response.status}): ${
-        data?.error?.message || "Request failed"
-      }`
+    const err = new Error(
+      response.status === 429
+        ? "AI rate limit reached. Please wait a moment and try again."
+        : `OpenRouter error (${response.status}): ${
+            data?.error?.message || "Request failed"
+          }`
     );
+    err.upstreamStatus = response.status;
+    err.statusCode =
+      response.status === 429
+        ? 429
+        : response.status >= 500
+          ? 503
+          : 502;
+    throw err;
   }
 
   const rawAnswer = data.choices?.[0]?.message?.content;
@@ -132,17 +194,18 @@ async function askOpenRouter(question, context) {
         .join("")
     : rawAnswer;
 
-if (
-  typeof answer !== "string" ||
-  !answer.trim() ||
-  /^User Safety:\s*safe\.?$/i.test(answer.trim())
-) {
-  throw new Error(
-    `OpenRouter returned an invalid answer. Model: ${
-      data.model || OPENROUTER_MODEL
-    }`
-  );
-}
+  if (
+    typeof answer !== "string" ||
+    !answer.trim() ||
+    /^User Safety:\s*safe\.?$/i.test(answer.trim())
+  ) {
+    const err = new Error(
+      `OpenRouter returned an invalid answer. Model: ${data.model || model}`
+    );
+    err.upstreamStatus = 502;
+    err.statusCode = 502;
+    throw err;
+  }
 
   return {
     answer: answer.trim(),
@@ -159,19 +222,50 @@ if (
 
 
 export async function chatWithDocument(documentId, question, responseLength = "balanced") {
-  if (typeof question !== "string" || !question.trim()) {
-    throw new Error("Question is required.");
+  if (!documentId || typeof documentId !== "string") {
+    const err = new Error("Document ID is required.");
+    err.statusCode = 400;
+    throw err;
   }
 
-  // 1. Retrieve relevant chunks from Neon.
-  const results = await searchDocument(
-    documentId,
-    question.trim(),
-    3
-  );
+  if (typeof question !== "string" || !question.trim()) {
+    const err = new Error("Question is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanQuestion = question.trim();
+
+  // 1. Retrieve relevant chunks from Neon (with fallback if embeddings are missing).
+  let results = await searchDocument(documentId, cleanQuestion, 3);
 
   if (results.length === 0) {
-    throw new Error("No document content found.");
+    const fallbackChunks = await prisma.documentChunk.findMany({
+      where: { documentId },
+      orderBy: { chunkIndex: "asc" },
+      take: 3,
+      select: {
+        id: true,
+        content: true,
+        pageNumber: true,
+        chunkIndex: true,
+      },
+    });
+
+    if (fallbackChunks.length === 0) {
+      return {
+        answer:
+          "No readable text chunks were found in this document. Please ensure the PDF contains selectable text or re-index the document.",
+        provider: "fallback",
+        sources: [],
+        usage: null,
+      };
+    }
+
+    results = fallbackChunks.map((chunk) => ({
+      ...chunk,
+      similarity: null,
+    }));
   }
 
   // 2. Build compact context with source page numbers.
@@ -185,26 +279,54 @@ export async function chatWithDocument(documentId, question, responseLength = "b
     .join("\n\n")
     .slice(0, 10_000);
 
-  // 3. Call OpenRouter directly. Gemini is disabled for now.
+  // 3. Try primary Gemini chat model first, with structured error logging and OpenRouter fallback.
   const lengthInstruction = {
     concise: "Keep the answer very concise, using only the essential points.",
     balanced: "Give a clear answer with a reasonable amount of detail.",
     detailed: "Give a thorough answer with helpful detail while staying focused.",
   }[responseLength] || "Give a clear answer with a reasonable amount of detail.";
-  const aiResult = await askOpenRouter(
-    `${question.trim()}\n\nResponse preference: ${lengthInstruction}`,
-    context
-  );
+  const promptQuestion = `${cleanQuestion}\n\nResponse preference: ${lengthInstruction}`;
+
+  let aiResult;
+  if (Date.now() >= geminiUnavailableUntil) {
+    try {
+      aiResult = await askGemini(promptQuestion, context);
+    } catch (err) {
+      console.error("Primary Gemini failed, falling back to OpenRouter:", {
+        model: getGeminiChatModel(),
+        status: err?.status || err?.statusCode || err?.code,
+        message: err?.message,
+      });
+
+      if (isRateLimitOrQuotaError(err)) {
+        geminiUnavailableUntil = Date.now() + GEMINI_COOLDOWN_MS;
+      }
+
+      aiResult = await askOpenRouter(promptQuestion, context);
+    }
+  } else {
+    console.warn("Primary Gemini chat skipped during cooldown; using OpenRouter fallback.", {
+      cooldownRemainingMs: geminiUnavailableUntil - Date.now(),
+    });
+    aiResult = await askOpenRouter(promptQuestion, context);
+  }
 
   return {
     answer: aiResult.answer,
     provider: aiResult.provider,
-    sources: results.map((chunk) => ({
-      pageNumber: chunk.pageNumber,
-      chunkIndex: chunk.chunkIndex,
-      similarity: Number(chunk.similarity),
-      content: chunk.content,
-    })),
+    sources: results.map((chunk) => {
+      const numericSimilarity =
+        chunk.similarity == null ? null : Number(chunk.similarity);
+      return {
+        pageNumber: chunk.pageNumber != null ? Number(chunk.pageNumber) : null,
+        chunkIndex: chunk.chunkIndex != null ? Number(chunk.chunkIndex) : 0,
+        similarity:
+          numericSimilarity !== null && Number.isFinite(numericSimilarity)
+            ? numericSimilarity
+            : null,
+        content: String(chunk.content || ""),
+      };
+    }),
     usage: aiResult.usage,
   };
 }

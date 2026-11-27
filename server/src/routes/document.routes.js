@@ -80,6 +80,10 @@ router.delete(
   deleteConversation
 );
 router.post(
+  "/conversations/messages",
+  sendConversationMessage
+);
+router.post(
   "/conversations/:conversationId/messages",
   sendConversationMessage
 );
