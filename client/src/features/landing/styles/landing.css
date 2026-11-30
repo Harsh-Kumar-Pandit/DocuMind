@@ -45,7 +45,9 @@
 /* Base resets & layout */
 .landing-root {
   font-family: "Plus Jakarta Sans", "DM Sans", -apple-system, sans-serif;
-  overflow-x: hidden;
+  overflow-x: clip;
+  width: 100%;
+  max-width: 100%;
   position: relative;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
@@ -447,7 +449,7 @@
   position: relative;
   z-index: 2;
   display: grid;
-  grid-template-columns: 1fr 1.16fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr);
   align-items: center;
   gap: 52px;
 }
@@ -455,6 +457,7 @@
 /* Left Hero Content */
 .hero-content {
   max-width: 540px;
+  min-width: 0;
 }
 
 .hero-badge {
@@ -584,11 +587,16 @@
 .hero-visual {
   position: relative;
   perspective: 1400px;
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
 }
 
 .preview-container {
   position: relative;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .mockup-glow {
@@ -831,7 +839,7 @@
 /* Mockup Body */
 .mockup-body {
   display: grid;
-  grid-template-columns: 165px 1fr;
+  grid-template-columns: 165px minmax(0, 1fr);
   min-height: 410px;
 }
 
@@ -973,6 +981,7 @@
   position: relative;
   padding: 14px 18px 64px;
   background: #ffffff;
+  min-width: 0;
 }
 .dark-theme .mockup-chat {
   background: #15142e;
@@ -1008,11 +1017,15 @@
   display: flex;
   flex-direction: column;
   flex: 1;
+  min-width: 0;
 }
 .doc-title {
   font-size: 10px;
   font-weight: 700;
   color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .doc-sub {
   font-size: 8px;
@@ -1113,6 +1126,7 @@
 
 .ai-sources-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   padding-top: 8px;
@@ -1132,6 +1146,7 @@
 }
 .sources-chips {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
@@ -2090,10 +2105,11 @@
    ========================================================================= */
 @media (max-width: 1080px) {
   .hero-grid {
-    grid-template-columns: 1fr;
-    gap: 48px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
   }
   .hero-content {
+    width: 100%;
     max-width: 100%;
     text-align: center;
   }
@@ -2131,6 +2147,12 @@
 }
 
 @media (max-width: 860px) {
+  .navbar {
+    gap: 10px;
+  }
+  .nav-actions {
+    margin-left: auto;
+  }
   .nav-links {
     display: none;
   }
@@ -2213,37 +2235,102 @@
 @media (max-width: 600px) {
   .shell {
     width: calc(100% - 32px);
+    max-width: 100%;
+  }
+  .hero-section {
+    padding: 28px 0 56px;
+  }
+  .hero-badge {
+    margin-bottom: 16px;
   }
   .hero-headline {
-    font-size: 36px;
-    letter-spacing: -1.2px;
+    font-size: clamp(30px, 8.8vw, 38px);
+    letter-spacing: -1.1px;
+    margin-bottom: 14px;
+  }
+  .hero-subtext {
+    font-size: 14.5px;
+    line-height: 1.6;
+    max-width: 100%;
+    overflow-wrap: break-word;
   }
   .hero-benefits-grid {
     grid-template-columns: 1fr;
+    max-width: 260px;
+    margin: 0 auto 24px;
   }
   .hero-actions {
     flex-direction: column;
     width: 100%;
+    max-width: 100%;
+    gap: 10px;
   }
   .hero-primary-btn,
   .hero-demo-btn {
     width: 100%;
+    max-width: 100%;
+  }
+  .hero-trust-row {
+    gap: 10px 16px;
   }
   .features-grid,
   .use-cases-grid {
     grid-template-columns: 1fr;
   }
+  .section {
+    padding: 56px 0;
+  }
+  .section-heading {
+    margin-bottom: 32px;
+  }
+  .trust-logos-row {
+    gap: 20px 26px;
+  }
   .product-mockup-window {
+    width: 100%;
+    max-width: 100%;
+    transform: none;
+    border-radius: 16px;
+  }
+  .product-mockup-window:hover {
     transform: none;
   }
   .mockup-body {
-    grid-template-columns: 110px 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    min-height: auto;
+  }
+  .mockup-sidebar {
+    display: none;
+  }
+  .mockup-chat {
+    padding: 12px 12px 58px;
+  }
+  .doc-meta-card {
+    padding: 8px 10px;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .mockup-input-bar {
+    left: 12px;
+    right: 12px;
   }
   .floating-badge {
     display: none;
   }
   .floating-paper {
     display: none;
+  }
+  .footer-nav-links {
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 14px 20px;
+  }
+  .demo-modal-backdrop {
+    padding: 16px;
+  }
+  .demo-modal-actions {
+    flex-direction: column;
+    width: 100%;
   }
 }
 
